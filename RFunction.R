@@ -2,150 +2,129 @@ library('move2')
 library('sf')
 library('dplyr')
 library('zip')
-library('stringr')
 
-rFunction = function(data, pts=TRUE, seg=TRUE, lins=TRUE, gpkg=TRUE, file.name="moveapps-shapefile", ...) {
-  
-  ## move all track associated attributes to the event table
-  data_allattrb <- mt_as_event_attribute(data, names(mt_track_data(data)))
-  ## drop all attributes that are all NA
-  data_allattrb <- data_allattrb %>% select(where(~ !(all(is.na(.)))))
-  
-  # create folder for storing subfiles to then zip
-  dir.create(targetDirZipFile <- Sys.getenv(x = "APP_ARTIFACTS_DIR", "artefact-mock"))
-  dir.create(targetDirShapeFiles <- tempdir())
-  targetDirShapeFiles <- paste0(targetDirShapeFiles,"/",file.name)
-  logger.info(paste0("Storing shapefiles in tmp-dir ", targetDirShapeFiles))
-  
-  ## update attribute names to max 10 characters. use file from Sarah
-  shnames <- read.csv(getAuxiliaryFilePath("vocab"),header=TRUE) #adapted to USER_FILE: "MovebankVocab_ShapefileNamesF.csv"
-  shnames$name <- tolower(make.names(shnames$name,allow_=FALSE))
-  shnames$shortname_mx10 <- make.names(shnames$shortname_mx10,allow_=FALSE)
-  
-  nms <- names(data_allattrb)
-  nms <- tolower(make.names(nms,allow_=FALSE))
-  shortname_novoc<- apply(matrix(nms),1,function(x) stringr::str_replace_all(x, "[aeiou ]", ""))
-  shortname_novoc_max10 <- substring(shortname_novoc,1,10)
-  
-  for(i in seq(along=names(data_allattrb)))
-  {
-    if (nchar(nms[i]) > 10) 
-    {
-      if (nms[i] %in% shnames$name)
-      {
-        ix <- which(shnames$name==nms[i])
-        nms[i] <- shnames$shortname_mx10[ix[1]]
-      } else nms[i] <- shortname_novoc_max10[i]
-    }
-  }
-  
-  #if there are duplicates shorten and index
-  X <- 0
-  L <- 0
-  while (any(duplicated(nms)) & (L+X)<100)
-  {
-    dpl <- which(duplicated(nms)) 
-    for (k in seq(along=dpl))
-    {
-      dd <- which(nms==nms[dpl[k]])
-      L <- length(dd)
-      nms[dd] <- paste0(substr(nms[dpl[k]],1,8),c(1:L+X))
-      X <- X+1
-    }
-  }
-  ix_trackid <- which(names(data_allattrb)==mt_track_id_column(data_allattrb))
-  mt_track_id(data_allattrb) <- nms[ix_trackid] #NEEDS MORE TESTNG, WHY DID THIS WORK BEFORE? CHECK HELP SITE EXAMPLE AGAIN
-  names(data_allattrb) <- nms
+## geom:   "pts", "seg", "lins" or "all"  -> which data types to export
+## format: "shp", "gpkg" or "both"        -> which file format(s) to write
+rFunction <- function(data, geom = "all", format = "shp", ...) {
+  layerNames <- list(pts = "points", seg = "segments", lins = "lines",
+                     all = c("points", "segments", "lines"))[[geom]]
+  if (is.null(layerNames)) stop("Unknown value for setting 'Data to export': ", geom)
+  if (!format %in% c("shp", "gpkg", "both")) stop("Unknown value for setting 'Output format': ", format)
 
-  # fix matrix columns to numeric, this might not work with move2, but may also not cause problems
-  #for (j in seq(along=nms))
-  #{
-  #  if (class(data_allattrb[,nms[j]])[1]=="matrix")
-  #  {
-  #    data_allattrb[,nms[j]] <- as.numeric(data_allattrb[,nms[j]])
-  #    logger.info(paste("Your variable",nms[j],"had to be transferred to numeric."))
-  #  }
-  #}
-  
-  ## Save as a Shapefile -> Points
-  
-  if (pts==TRUE)
-  {
-    logger.info("You have requested a shapefile with all data points. They are zipped into a file called data_points_shps.zip.")
-    sf::st_write(data_allattrb, targetDirShapeFiles, layer=file.name, driver="ESRI Shapefile", delete_layer = TRUE)
-    zip::zip(
-      zipfile=paste0(targetDirZipFile,"/data_points_shps.zip"),
-      files=  targetDirShapeFiles,
-      #root = targetDirZipFile,
-      mode = "cherry-pick"
-    )
-    if (gpkg==TRUE)
-    {
-      logger.info("You have requested a gpkg file for the points of the track(s).")
-      data_allattrb2 <- mt_as_event_attribute(data, names(mt_track_data(data)))
-      data_allattrb2 <- data_allattrb2 %>% select(where(~ !(all(is.na(.)))))
-      sf::st_write(data_allattrb2, dsn=paste0(targetDirZipFile,"/",file.name,"_points.gpkg"), driver="GPKG", delete_layer = TRUE) # for overwriting
-    }
-  }
+  outDir <- Sys.getenv("APP_ARTIFACTS_DIR", "artefact-mock")
+  dir.create(outDir, showWarnings = FALSE, recursive = TRUE)
 
-  ## making lines out of a move2 obj
-  ## segments
-  # data_segments <- mt_segments(data) # returns lines between consecutive points, ie segments. Contains no attrib except locations, traks cannot be identified. So alternative is:
-  
-  if (seg==TRUE)
-  {
-    logger.info("You have requested a shapefile with all track segments. They are zipped into a file called data_segments_shps.zip.")
-    data_allattrb_seg <- data_allattrb
-    data_allattrb_seg$segments <- mt_segments(data_allattrb_seg)
-    data_allattrb_seg <-data_allattrb_seg %>%  dplyr::filter(st_geometry_type(data_allattrb_seg$segments) == "LINESTRING") # as the last one is a point, this has to be removed or it cannot be saved with st_write()
-    st_geometry(data_allattrb_seg) <- data_allattrb_seg$segments ## making the segments the geometry of the object
-    
-    sf::st_write(data_allattrb_seg, targetDirShapeFiles, layer=file.name, driver="ESRI Shapefile", delete_layer = TRUE)
-    zip::zip(
-      zipfile=paste0(targetDirZipFile,"/data_segments_shps.zip"),
-      files=  targetDirShapeFiles,
-      #root = targetDirZipFile,
-      mode = "cherry-pick"
-    )
-    if (gpkg==TRUE)
-    {
-      logger.info("You have requested a gpkg file for the segments of the track(s).")
-      data_allattrb2 <- mt_as_event_attribute(data, names(mt_track_data(data)))
-      data_allattrb2 <- data_allattrb2 %>% select(where(~ !(all(is.na(.)))))
-      
-      data_allattrb2_seg <- data_allattrb2
-      data_allattrb2_seg$segments <- mt_segments(data_allattrb2_seg)
-      data_allattrb2_seg <-data_allattrb2_seg %>%  dplyr::filter(st_geometry_type(data_allattrb2_seg$segments) == "LINESTRING") # as the last one is a point, this has to be removed or it cannot be saved with st_write()
-      st_geometry(data_allattrb2_seg) <- data_allattrb2_seg$segments ## making the segments the geometry of the object
-      
-      sf::st_write(data_allattrb2_seg, dsn=paste0(targetDirZipFile,"/",file.name,"_segments.gpkg"), driver="GPKG", delete_layer = TRUE) # for overwriting
-    }
-  }
-
-  ## one line per track
-  if (lins==TRUE)
-  {
-    logger.info("You have requested a shapefile with all tracks as lines. They are zipped into a file called data_lines_shps.zip.")
-    data_allattrb_lines <- mt_track_lines(data_allattrb) # returns one line per track, track attrb are kept
-    
-    sf::st_write(data_allattrb_lines, targetDirShapeFiles, layer=file.name, driver="ESRI Shapefile", delete_layer = TRUE)
-    zip::zip(
-      zipfile=paste0(targetDirZipFile,"/data_lines_shps.zip"),
-      files=  targetDirShapeFiles,
-      #root = targetDirZipFile,
-      mode = "cherry-pick"
-    )
-    if (gpkg==TRUE)
-    {
-      logger.info("You have requested a gpkg file for the line(s) of the track(s).")
-      data_allattrb2 <- mt_as_event_attribute(data, names(mt_track_data(data)))
-      data_allattrb2 <- data_allattrb2 %>% select(where(~ !(all(is.na(.)))))
-      
-      data_allattrb2_lines <- mt_track_lines(data_allattrb2) # returns one line per track, track attrb are kept
-      
-      sf::st_write(data_allattrb2_lines, dsn=paste0(targetDirZipFile,"/",file.name,"_lines.gpkg"), driver="GPKG", delete_layer = TRUE) # for overwriting
-    }
-  }
+  layers <- makeLayers(data, layerNames)
+  if (format %in% c("shp", "both"))  writeShapefiles(layers, outDir)
+  if (format %in% c("gpkg", "both")) writeGeoPackage(layers, outDir)
 
   return(data)
+}
+
+## Builds the requested layers as plain sf objects with the original column names.
+makeLayers <- function(data, layerNames) {
+  ## all track attributes are added to the locations
+  events <- mt_as_event_attribute(data, names(mt_track_data(data)))
+  points <- toPlainSf(events)
+  layers <- list()
+
+  if ("points" %in% layerNames) layers$points <- points
+
+  if ("segments" %in% layerNames) {
+    ## mt_segments() gives a line to the next location of the same track,
+    ## or a point for the last location of a track: only the lines are kept
+    segments <- st_set_geometry(points, mt_segments(events))
+    layers$segments <- segments[st_geometry_type(segments) == "LINESTRING" & !st_is_empty(segments), ]
+  }
+
+  if ("lines" %in% layerNames) {
+    ## one line per track with the track attributes
+    layers$lines <- toPlainSf(mt_track_lines(data[!st_is_empty(data), ]))
+  }
+  layers
+}
+
+## Turns a move2 object into a plain sf object. A layer can hold only one geometry, so other
+## location columns (e.g. deploy_on_location) are kept as text (WKT). Columns that are all NA are dropped.
+toPlainSf <- function(x) {
+  x <- st_sf(as.data.frame(x))
+  for (col in setdiff(names(x), attr(x, "sf_column"))) {
+    if (inherits(x[[col]], "sfc")) x[[col]] <- ifelse(st_is_empty(x[[col]]), NA, st_as_text(x[[col]]))
+  }
+  x %>% select(where(~ !all(is.na(.x))))
+}
+
+## Shapefile: all layers in one zip file, column names shortened to max. 10 characters.
+writeShapefiles <- function(layers, outDir) {
+  vocab <- read.csv(getAuxiliaryFilePath("vocab")) # MovebankVocab_ShapefileNamesF.csv
+  shpDir <- file.path(tempdir(), "shapefiles")
+  unlink(shpDir, recursive = TRUE)
+  dir.create(shpDir)
+
+  renamed <- character()
+  for (lyr in names(layers)) {
+    x <- shapefileValues(layers[[lyr]])
+    old <- setdiff(names(x), attr(x, "sf_column"))
+    new <- shortNames(old, vocab)
+    names(x)[match(old, names(x))] <- new
+    renamed <- union(renamed, paste(old, new, sep = " -> ")[old != new])
+    st_write(x, file.path(shpDir, paste0(lyr, ".shp")), quiet = TRUE)
+  }
+  if (length(renamed) > 0) logger.info("Shapefile column names shortened: %s", paste(renamed, collapse = ", "))
+
+  zip::zip(file.path(outDir, "shapefiles.zip"), list.files(shpDir, full.names = TRUE), mode = "cherry-pick")
+  logger.info("Shapefile(s) for %s written to shapefiles.zip.", paste(names(layers), collapse = ", "))
+}
+
+## GeoPackage: one file with one layer per data type, original column names and types kept.
+writeGeoPackage <- function(layers, outDir) {
+  gpkgFile <- file.path(outDir, "tracks.gpkg")
+  for (lyr in names(layers)) {
+    st_write(layers[[lyr]], gpkgFile, layer = lyr, driver = "GPKG", quiet = TRUE)
+  }
+  logger.info("GeoPackage layer(s) %s written to tracks.gpkg.", paste(names(layers), collapse = ", "))
+}
+
+## Shapefiles cannot store date-times (only dates) nor large whole numbers such as Movebank IDs.
+## These are written as text, so the time of day and the exact IDs are kept.
+shapefileValues <- function(x) {
+  for (col in setdiff(names(x), attr(x, "sf_column"))) {
+    v <- x[[col]]
+    bigWhole <- is.double(v) && !is.object(v) && any(abs(v) > .Machine$integer.max, na.rm = TRUE) && all(v == round(v), na.rm = TRUE)
+    if (inherits(v, "POSIXt")) {
+      x[[col]] <- format(v, "%Y-%m-%d %H:%M:%OS3", tz = "UTC")
+    } else if (inherits(v, "integer64")) {
+      x[[col]] <- as.character(v)
+    } else if (bigWhole) {
+      txt <- format(v, scientific = FALSE, trim = TRUE)
+      txt[is.na(v)] <- NA
+      x[[col]] <- txt
+    }
+  }
+  x
+}
+
+## Shortens names to max. 10 characters (shapefile limit): lower case, only letters, digits and "_".
+## Movebank attributes use the vocabulary file, other long names keep their consonants.
+## Duplicates get a number at the end; the first occurrence keeps its name.
+shortNames <- function(names, vocab) {
+  clean <- function(s) gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(s)))
+
+  nms <- clean(names)
+  long <- nchar(nms) > 10
+  ix <- match(nms, clean(vocab$name))
+  inVocab <- long & !is.na(ix)
+  nms[inVocab] <- clean(vocab$shortname_mx10)[ix[inVocab]]
+  nms[long & !inVocab] <- gsub("[aeiou]", "", nms[long & !inVocab])
+  nms <- clean(substr(nms, 1, 10))
+
+  for (i in seq_along(nms)) {
+    base <- nms[i]
+    k <- 0
+    while (nms[i] %in% nms[seq_len(i - 1)]) {
+      k <- k + 1
+      nms[i] <- paste0(substr(base, 1, 10 - nchar(k)), k)
+    }
+  }
+  nms
 }
