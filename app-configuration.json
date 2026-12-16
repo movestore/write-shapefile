@@ -1,7 +1,4 @@
 {
-    "file.name": "moveapps-shapefile",
-    "pts": true,
-    "seg": true,
-    "lins": true,
-    "gpkg": true
+    "geom": "all",
+    "format": "shp"
 }
